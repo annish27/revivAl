@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>AI Fitness Trainer</title>
+  <style>
+    * { margin:0; padding:0; box-sizing:border-box; }
+    body { background:#0f0f0f; color:#fff; font-family:'Segoe UI',sans-serif; display:flex; flex-direction:column; align-items:center; padding:20px; }
+    h1 { color:#00e676; margin-bottom:16px; font-size:1.6rem; }
+    .btns { display:flex; gap:10px; margin-bottom:16px; flex-wrap:wrap; justify-content:center; }
+    .btns button { padding:9px 22px; border-radius:8px; border:2px solid #333; background:#1e1e1e; color:#fff; font-size:0.95rem; cursor:pointer; transition:all 0.2s; }
+    .btns button:hover, .btns button.active { border-color:#00e676; color:#00e676; }
+    .btns button.active { background:#00e676; color:#000; }
+    .canvas-wrap { position:relative; width:640px; max-width:100%; }
+    canvas#output { width:100%; border-radius:12px; background:#111; }
+    .overlay { position:absolute; top:10px; left:10px; display:flex; flex-direction:column; gap:6px; pointer-events:none; }
+    .badge { background:rgba(0,0,0,0.65); padding:4px 12px; border-radius:6px; font-size:0.9rem; }
+    #rep-badge { color:#00e676; }
+    #angle-badge { color:#ffeb3b; }
+    #error-badge { color:#ff5252; display:none; }
+    .controls { margin-top:12px; display:flex; gap:10px; }
+    .controls button { padding:8px 20px; border-radius:8px; border:none; font-size:0.9rem; cursor:pointer; }
+    #start-btn { background:#00e676; color:#000; }
+    #stop-btn  { background:#ff5252; color:#fff; display:none; }
+    #reset-btn { background:#333; color:#fff; }
+    #status { margin-top:8px; font-size:0.8rem; color:#888; }
+    video { display:none; }
+  </style>
+</head>
+<body>
+  <h1>AI Fitness Trainer</h1>
+
+  <div class="btns">
+    <button id="btn-warrior" onclick="selectEx('warrior')">Warrior Pose</button>
+    <button id="btn-squat"   onclick="selectEx('squat')">Squats</button>
+    <button id="btn-lunge"   onclick="selectEx('lunge')">Lunges</button>
+  </div>
+
+  <div class="canvas-wrap">
+    <canvas id="output"></canvas>
+    <div class="overlay">
+      <span class="badge" id="rep-badge">Reps/Hold: 0</span>
+      <span class="badge" id="angle-badge">Angle: 0°</span>
+      <span class="badge" id="error-badge">⚠ </span>
+    </div>
+  </div>
+
+  <div class="controls">
+    <button id="start-btn" onclick="startSession()">Start</button>
+    <button id="stop-btn"  onclick="stopSession()">Stop</button>
+    <button id="reset-btn" onclick="resetCounters()">Reset</button>
+  </div>
+  <div id="status">Select an exercise and press Start.</div>
+
+  <video id="webcam" playsinline autoplay></video>
+
+  <!-- MediaPipe Pose -->
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/pose/pose.js" crossorigin="anonymous"></script>
+
+<script>
+const EXERCISES = { warrior:'Warrior Pose', squat:'Squats', lunge:'Lunges' };
+let selectedEx = 'warrior';
+let repCount = 0, holdFrames = 0, stage = null;
+let camera = null, pose = null;
+let lastError = '', lastSpokenError = '', lastSpeakTime = 0;
+
+// Landmark indices
+const L = { HIP:23, KNEE:25, ANKLE:27, SHOULDER:11 };
+const R = { HIP:24, KNEE:26, ANKLE:28, SHOULDER:12 };
+
+function selectEx(name) {
+  selectedEx = name;
+  document.querySelectorAll('.btns button').forEach(b => b.classList.remove('active'));
+  document.getElementById('btn-' + name).classList.add('active');
+}
+selectEx('warrior');
+
+function calcAngle(a, b, c) {
+  const rad = Math.atan2(c[1]-b[1], c[0]-b[0]) - Math.atan2(a[1]-b[1], a[0]-b[0]);
+  let angle = Math.abs(rad * 180 / Math.PI);
+  if (angle > 180) angle = 360 - angle;
+  return angle;
+}
+
+function pt(lm, idx) { return [lm[idx].x, lm[idx].y]; }
+
+function analyzeWarrior(lm) {
+  const frontKnee = calcAngle(pt(lm,L.HIP), pt(lm,L.KNEE), pt(lm,L.ANKLE));
+  const backLeg   = calcAngle(pt(lm,R.HIP), pt(lm,R.KNEE), pt(lm,R.ANKLE));
+  let error = '';
+  if (backLeg < 150)                          error = 'Keep your back leg straight';
+  else if (frontKnee > 120 || frontKnee < 70) error = 'Bend front knee to 90 degrees';
+  else {
+    holdFrames++;
+    if (holdFrames % 30 === 0) repCount++;
+  }
+  return { angle: frontKnee, error };
+}
+
+function analyzeSquat(lm) {
+  const angle = calcAngle(pt(lm,L.HIP), pt(lm,L.KNEE), pt(lm,L.ANKLE));
+  let error = '';
+  if (angle > 160) { if (stage==='down') repCount++; stage='up'; }
+  else if (angle < 100) stage = 'down';
+  if (angle > 100 && angle < 140 && stage==='down') error = 'Bend your knees more';
+  return { angle, error };
+}
+
+function analyzeLunge(lm) {
+  const angle = calcAngle(pt(lm,L.HIP), pt(lm,L.KNEE), pt(lm,L.ANKLE));
+  let error = '';
+  if (angle > 160) { if (stage==='down') repCount++; stage='up'; }
+  else if (angle < 110) stage = 'down';
+  if (angle > 90 && stage==='down') error = 'Go deeper into the lunge';
+  return { angle, error };
+}
+
+function speak(text) {
+  const now = Date.now();
+  if (text === lastSpokenError && now - lastSpeakTime < 4000) return;
+  lastSpokenError = text;
+  lastSpeakTime = now;
+  const utt = new SpeechSynthesisUtterance(text);
+  utt.lang = 'en-US';
+  speechSynthesis.cancel();
+  speechSynthesis.speak(utt);
+}
+
+function onResults(results) {
+  const canvas = document.getElementById('output');
+  const video  = document.getElementById('webcam');
+  canvas.width  = video.videoWidth  || 640;
+  canvas.height = video.videoHeight || 480;
+  const ctx = canvas.getContext('2d');
+
+  ctx.save();
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.drawImage(results.image, 0, 0, canvas.width, canvas.height);
+
+  if (results.poseLandmarks) {
+    drawConnectors(ctx, results.poseLandmarks, POSE_CONNECTIONS, { color:'#00e676', lineWidth:2 });
+    drawLandmarks(ctx, results.poseLandmarks, { color:'#ff5252', lineWidth:1, radius:3 });
+
+    let res = { angle: 0, error: '' };
+    if      (selectedEx === 'warrior') res = analyzeWarrior(results.poseLandmarks);
+    else if (selectedEx === 'squat')   res = analyzeSquat(results.poseLandmarks);
+    else if (selectedEx === 'lunge')   res = analyzeLunge(results.poseLandmarks);
+
+    document.getElementById('rep-badge').textContent   = `Reps/Hold: ${repCount}`;
+    document.getElementById('angle-badge').textContent = `Angle: ${Math.round(res.angle)}°`;
+
+    const errBadge = document.getElementById('error-badge');
+    if (res.error) {
+      errBadge.style.display = 'block';
+      errBadge.textContent   = '⚠ ' + res.error;
+      speak(res.error);
+    } else {
+      errBadge.style.display = 'none';
+    }
+  }
+  ctx.restore();
+}
+
+async function startSession() {
+  repCount = 0; holdFrames = 0; stage = null;
+
+  pose = new Pose({ locateFile: f => `https://cdn.jsdelivr.net/npm/@mediapipe/pose/${f}` });
+  pose.setOptions({ modelComplexity: 0, smoothLandmarks: true, minDetectionConfidence: 0.5, minTrackingConfidence: 0.5 });
+  pose.onResults(onResults);
+
+  const video = document.getElementById('webcam');
+  camera = new Camera(video, {
+    onFrame: async () => { await pose.send({ image: video }); },
+    width: 640, height: 480
+  });
+  await camera.start();
+
+  document.getElementById('status').textContent = EXERCISES[selectedEx] + ' started.';
+  document.getElementById('start-btn').style.display = 'none';
+  document.getElementById('stop-btn').style.display  = 'inline-block';
+}
+
+function stopSession() {
+  if (camera) camera.stop();
+  if (pose)   pose.close();
+  camera = null; pose = null;
+  document.getElementById('status').textContent = 'Session stopped. Reps/Hold: ' + repCount;
+  document.getElementById('start-btn').style.display = 'inline-block';
+  document.getElementById('stop-btn').style.display  = 'none';
+}
+
+function resetCounters() {
+  repCount = 0; holdFrames = 0; stage = null;
+  document.getElementById('rep-badge').textContent = 'Reps/Hold: 0';
+  document.getElementById('angle-badge').textContent = 'Angle: 0°';
+  document.getElementById('error-badge').style.display = 'none';
+}
+</script>
+</body>
+</html>
